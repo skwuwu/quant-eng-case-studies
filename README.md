@@ -34,16 +34,19 @@ strict "realism is opt-in and measured" discipline in the simulator.
    an SRE postmortem of a schema-checksum guard that turned a harmless-looking change into a
    restart crash-loop, and the deploy rules derived from it.
 
-## Runnable code — coming soon
+## Runnable code
 
-Generic, sanitized, dependency-free components (with tests) will be **added to this repository
-later**, each paired with the case study above:
+Generic, sanitized, **dependency-free** components (standard library only, with tests and a
+runnable demo), each paired with a case study above. See [code/](code/).
 
-- **leakage-gate** — the leakage gate from case study #2, as a standalone standard-library
-  module (timestamp causality + forbidden columns + value-level correlation).
-- **event-dispatch** — a bounded, back-pressured async event dispatcher (per-event error
-  isolation, error-budget kill-switch, counted back-pressure) plus a segmented, tail-focused
-  latency benchmark.
+- **[data-integrity](code/data_integrity/)** — a data-integrity toolkit: a **leakage gate**
+  (timestamp causality + forbidden columns + value-level correlation) and **series checks**
+  (ordering, gaps, bad-tick sanity). Makes corrupt or look-ahead data *fail to build*.
+  `python example.py` · maps to case study #2.
+- **[event-dispatch](code/event_dispatch/)** — a bounded, back-pressured async event dispatcher
+  (per-event error isolation, error-budget kill-switch, counted back-pressure) plus a segmented,
+  tail-focused latency benchmark (`perf_counter_ns`, p50/p99/p99.9/max/jitter).
+  `python benchmark.py` · maps to case study #1.
 
 ## The process, briefly
 
