@@ -37,6 +37,5 @@ python benchmark.py                     # print the segmented latency table
 python -m unittest test_dispatcher.py   # dispatch / isolation / kill-budget / back-pressure
 ```
 
-> Sanitized from a production system. See the write-ups
-> [*Making a candle backtest honest*](../../case-studies/01-execution-realism-simulator.md) and
-> the benchmarking philosophy referenced in the case studies.
+> Sanitized reconstruction of a production trading runtime's market-data path — the async plumbing,
+> generalized and stripped of the trading domain.
