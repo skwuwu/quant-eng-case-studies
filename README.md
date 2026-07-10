@@ -1,56 +1,109 @@
 # Trading infrastructure components — Python / Rust
 
-Self-contained, runnable building blocks for a high-throughput, latency-sensitive trading runtime:
-a **Python-Rust data plane**, a **bounded async event dispatcher**, and a **data-integrity gate** —
-each with tests and a demo or benchmark.
+Building blocks for a high-throughput, latency-sensitive trading runtime, built on one idea: **keep the
+control logic in Python (fast to change), push the hot data path into Rust (fast to run), and prove the
+two are byte-identical.** Three runnable components — a Python-Rust data plane, a bounded async
+dispatcher, and a data-integrity gate.
 
-> **What this is.** Generic, **sanitized reconstructions** of parts of a private production
-> quant-trading system's infrastructure, rewritten for public sharing. The proprietary trading
-> strategies (alpha), infrastructure identifiers, and credentials are **not** included — these
-> show the systems engineering, not the edge.
+> **What this is.** Generic, **sanitized reconstructions** of parts of a private production quant-trading
+> system's infrastructure, rewritten for public sharing. Proprietary strategies (alpha), identifiers, and
+> credentials are **not** included — these show the systems engineering, not the edge.
+
+## Problem
+
+Python is the productive language for trading research, but it fights you on the live path at scale:
+
+- **Per-tick object allocation → GC pauses.** Every tick decoded into `dict`/event objects is garbage a
+  moment later. In a latency-sensitive loop the CPython garbage collector runs on the hot path, and a
+  gen-2 **stop-the-world pause is a tick-to-trade tail spike** (seen at ~13 ms in the parent system).
+- **Linear memory growth → OOM.** Building a large backtest/merge by materializing the whole series makes
+  peak RSS scale with the *total* — it hit **8.3 GB at ~21 M events** in the parent system, over the box.
+
+Neither is a reason to abandon Python; both are reasons to move the **repetitive, CPU-bound, precision-
+critical data path** off the Python heap, and keep the flexible business logic in Python.
+
+## Architecture — asymmetric Data Plane / Control Plane
+
+```
+  exchange feed (raw bytes)
+         │
+         ▼
+  ┌──────────────────── Rust · Data Plane  (~10% of LOC, the hot path) ────────────────────┐
+  │  parse_ticks     JSON → (symbol, price, ts)   GIL released, no per-tick Python dict     │
+  │  round_decimal   HALF_UP, bit-exact vs Python the precision-critical price/fill math    │
+  │  streaming merge chunk boundaries              peak memory O(chunk), not O(total)        │
+  └───────────────────────────────────────┬─────────────────────────────────────────────────┘
+                                           │  structs / tuples  (off the Python heap)
+                                           ▼
+  ┌────────────── Python · Control Plane  (~90% of LOC, edited often) ─────────────────────┐
+  │  asyncio dispatcher:  bounded queue → workers → risk / strategy → persistence           │
+  │  back-pressure · per-event error isolation · error-budget kill-switch · orchestration   │
+  └─────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+The split is by **hotness and determinism, not by size**: Rust owns the small surface that runs per-tick
+and must be bit-exact; Python owns the large surface that is edited often or is off the volume path.
+
+## Hard numbers
+
+Reproducible **here** (dev box, CPython 3.12) — see [BENCHMARK.md](BENCHMARK.md); *parent* rows are the
+private system's live/production-scale figures, labelled as such.
+
+**Peak RSS — whole-batch vs O(chunk) streaming**
+
+| Merge | Peak RSS | |
+|---|---|---|
+| whole-batch (materialize + sort), 1.5 M rows | **354 MB** | reproducible here |
+| streaming, O(chunk) | **53 MB** | reproducible here |
+| whole-batch, large scale (*parent*) | **8.3 GB @ 21 M events** | streaming caps the O(events) term at **O(chunk)** (~1 GB measured @ 4.8 M events) |
+
+**GC gen0 collections — Python parser vs Rust parser** (same live feed, per 1000 events)
+
+| Parser | gen0 / 1000 events | gen2 stop-the-world |
+|---|---|---|
+| Python (`json.loads` + dict) | **102.7** (*parent, live*) | ~13 ms max pause |
+| Rust (`parse_ticks`, GIL free) | **0.7** (*parent, live*) | **gone** |
+| | **~150× fewer** | |
+| *local proxy:* transient Python-heap alloc / parse | **120 KB → 1.7 KB** | **~71× less** (reproducible here) |
+
+**Throughput — honest framing**
+
+| Path | Ticks/s | note |
+|---|---|---|
+| parser, raw parse (this repo) | Python ~2.9 M · Rust ~2.1 M symbols/s | *comparable* — `json.loads` is C; the Rust win is **allocation/GC/tail-latency, not µs of parse** |
+| backtest execution engine (*parent*) | **60 k → 130 k ticks/s (~2×)** | Rust + columnar event replay |
+
+The parser deliberately does **not** chase raw throughput — the live feed is I/O-bound, so parse µs are
+free; the GC pause a per-tick dict allocation triggers is not. Optimizing the tail, not the mean, is the
+point.
+
+## Testing discipline — byte-identity by differential fuzzing
+
+A Rust reimplementation of a numeric path is only safe if it is **provably equal** to the Python
+reference. The gate:
+
+- **`CanonicalTick` compares at the BIT level** (`struct.pack`), so a 1-ULP float difference is caught —
+  the failure mode `round(x, 9)` or `==`-on-floats hides.
+- **`assert_parsers_match` + `fuzz_parsers`** run Rust vs Python on a golden set **and** a randomized fuzz
+  over the value space (string/number prices, large/tiny magnitudes, drop cases) — 2 000 parser cases +
+  **20 000 `round_decimal` cases across `[1e-6, 1e8]`**, incl. the `>4e6` band where `rust_decimal::to_f64()`
+  is off by 1 ULP.
+- **The fuzz has teeth:** building it caught a real `-0.0` vs `0.0` sign-of-zero divergence in the Rust
+  rounding, which was then fixed and locked.
+- **Invariants are a permanent oracle** (price>0 / ts>0 / …), independent of the Python reference, so they
+  still gate the Rust path after the reference is retired.
+- Runs in CI on every push (`.github/workflows/rust-data-plane.yml`): build the Rust wheel, run the gate.
 
 ## Components
 
-### [rust-data-plane](code/rust_data_plane/) — a Python-Rust hybrid engine
-Parse and merge high-frequency market data in **Rust** (JSON parsed with the GIL released, no
-per-tick Python dict; a correctly-rounded decimal that matches Python bit-for-bit), keep the
-control logic in Python, and hold the Rust reimplementation to **byte-identity with differential
-fuzzing** — the fuzz caught a real 1-ULP `-0.0` bug. An **O(chunk) streaming merge** bounds peak
-memory to the chunk, not the total. Benchmarks: **~71× less Python-heap allocation per parse**,
-**peak RSS 350 MB → 53 MB**; the parent system's live-shadow measurement was **~150× fewer gen0 GC
-collections with the gen2 stop-the-world pauses gone**.
-Needs a Rust toolchain + `maturin`. `maturin build && pytest tests && python benchmarks/bench_gc_churn.py`
-
-### [event-dispatch](code/event_dispatch/) — a bounded, back-pressured async dispatcher
-A single consumer drains a **bounded** queue with the three properties a naive
-`while True: await handler(await q.get())` lacks: **back-pressure** (a full queue applies a counted
-`block`/`drop`/`reject` policy, no unbounded growth), **per-event error isolation** (one bad event
-doesn't tear down the loop), and an **error-budget kill-switch** (a clean, observable stop). Ships
-with a segmented, tail-focused latency benchmark (`perf_counter_ns`, p50/p99/p99.9/max/jitter —
-because average latency is meaningless). Standard library only. `python benchmark.py`
-
-### [data-integrity](code/data_integrity/) — a leakage gate + series checks
-A **leakage gate** (timestamp causality + forbidden-column + value-level correlation checks) and
-**series checks** (ordering, gaps, bad-tick sanity) that make corrupt or look-ahead data *fail to
-build* rather than silently poison a model. Standard library only. `python example.py`
-
-## Benchmarks
-
-Tail-focused, runnable — see **[BENCHMARK.md](BENCHMARK.md)**. Headline: dispatch latency **~4 µs p50 /
-25 µs p99.9** (segmented, `perf_counter_ns`); Rust parse **~71× less Python-heap allocation per parse**;
-streaming merge peak RSS **354 MB → 53 MB** (O(chunk)).
-
-## Engineering discipline shown here
-
-- **Byte-identity by differential fuzzing** — a Rust reimplementation is proven equal to the Python
-  reference at the **bit level** (`struct.pack`), on a golden set + a fuzz over the value space, so a
-  1-ULP float divergence is caught, not hidden by `round(x, 9)`.
-- **Tail-focused measurement** — latency and GC are judged by p99/p99.9/max and stop-the-world pause,
-  not averages; benchmarks isolate each stage and each driver runs in its own process.
-- **Fail-safe by construction** — bounded queues + counted back-pressure + error-budget kill-switch;
-  bad data trips a gate instead of trading on it.
-- **Memory control** — O(chunk) streaming keeps peak memory independent of the total.
+- **[rust-data-plane](code/rust_data_plane/)** — the Python-Rust hybrid engine above (parser, decimal,
+  streaming merge, GC/RSS metrics, differential fuzz, benchmarks). Needs Rust + `maturin`.
+- **[event-dispatch](code/event_dispatch/)** — the bounded, back-pressured async dispatcher (error
+  isolation + kill-switch) + a segmented tail-latency benchmark. Standard library only.
+- **[data-integrity](code/data_integrity/)** — a leakage gate + series checks that make corrupt or
+  look-ahead data *fail to build*. Standard library only.
 
 ## Tech
 
 Python · asyncio · Rust (PyO3 / maturin) · numpy/pyarrow · standard-library-only where it can be.
+MIT-licensed.
