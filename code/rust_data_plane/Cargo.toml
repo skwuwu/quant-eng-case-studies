@@ -1,0 +1,21 @@
+[package]
+name = "rdp_core"
+version = "0.1.0"
+edition = "2021"
+description = "Rust data-plane core for a Python-Rust hybrid time-series engine (parser + rounding)."
+license = "MIT"
+
+[lib]
+name = "rdp_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+# abi3-py312: one wheel for CPython >= 3.12. extension-module: link against the interpreter at runtime.
+pyo3 = { version = "0.23", features = ["extension-module", "abi3-py312"] }
+# JSON parsing in Rust. DEFAULT features (NOT arbitrary_precision) so Number::as_f64 is the
+# correctly-rounded str->f64 that matches Python float()/json.loads bit-for-bit.
+serde_json = "1"
+
+[profile.release]
+# Keep IEEE-754 semantics (no fast-math) so f64 results are byte-identical to Python's.
+opt-level = 3

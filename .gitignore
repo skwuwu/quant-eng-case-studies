@@ -3,3 +3,8 @@ __pycache__/
 .venv/
 .pytest_cache/
 .DS_Store
+
+# Rust build artifacts
+target/
+*.whl
+Cargo.lock

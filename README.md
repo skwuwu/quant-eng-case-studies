@@ -36,8 +36,9 @@ strict "realism is opt-in and measured" discipline in the simulator.
 
 ## Runnable code
 
-Generic, sanitized, **dependency-free** components (standard library only, with tests and a
-runnable demo), each paired with a case study above. See [code/](code/).
+Generic, sanitized components with tests and runnable demos/benchmarks. The first two are
+**dependency-free** (standard library only); the third is a **Python-Rust hybrid** (needs a Rust
+toolchain + `maturin`). See [code/](code/).
 
 - **[data-integrity](code/data_integrity/)** — a data-integrity toolkit: a **leakage gate**
   (timestamp causality + forbidden columns + value-level correlation) and **series checks**
@@ -47,6 +48,13 @@ runnable demo), each paired with a case study above. See [code/](code/).
   (per-event error isolation, error-budget kill-switch, counted back-pressure) plus a segmented,
   tail-focused latency benchmark (`perf_counter_ns`, p50/p99/p99.9/max/jitter).
   `python benchmark.py` · maps to case study #1.
+- **[rust-data-plane](code/rust_data_plane/)** — a **Python-Rust hybrid engine** for high-throughput
+  time-series: a Rust JSON parser (GIL released, no per-tick Python dict), a correctly-rounded decimal
+  (bit-for-bit with Python), an **O(chunk) streaming merge**, and process/GC metrics — all held to
+  **byte-identity by differential fuzzing** (the fuzz caught a real 1-ULP `-0.0` bug). Benchmarks show
+  **~71× less Python-heap allocation per parse** and **O(chunk) peak RSS** (350 MB → 53 MB). Reconstructs
+  the parent system's live-shadow result: **~150× fewer gen0 GC collections + gen2 pauses gone**.
+  `maturin build && pytest tests && python benchmarks/bench_gc_churn.py`.
 
 ## The process, briefly
 
