@@ -34,6 +34,12 @@ A **leakage gate** (timestamp causality + forbidden-column + value-level correla
 **series checks** (ordering, gaps, bad-tick sanity) that make corrupt or look-ahead data *fail to
 build* rather than silently poison a model. Standard library only. `python example.py`
 
+## Benchmarks
+
+Tail-focused, runnable — see **[BENCHMARK.md](BENCHMARK.md)**. Headline: dispatch latency **~4 µs p50 /
+25 µs p99.9** (segmented, `perf_counter_ns`); Rust parse **~71× less Python-heap allocation per parse**;
+streaming merge peak RSS **354 MB → 53 MB** (O(chunk)).
+
 ## Engineering discipline shown here
 
 - **Byte-identity by differential fuzzing** — a Rust reimplementation is proven equal to the Python
